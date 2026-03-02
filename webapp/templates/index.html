@@ -1,0 +1,244 @@
+{% extends "base.html" %}
+
+{% block title %}首页 - 驾驶行为检测系统{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-md-8">
+        <div class="card">
+            <div class="card-header bg-primary text-white">
+                <h5 class="mb-0">
+                    <i class="fas fa-video"></i>
+                    实时视频流
+                </h5>
+            </div>
+            <div class="card-body text-center">
+                <div class="video-container">
+                    <img id="videoFeed" src="" alt="视频流" class="img-fluid rounded">
+                </div>
+                
+                <div class="mt-3">
+                    <button id="startBtn" class="btn btn-success btn-lg">
+                        <i class="fas fa-play"></i> 开始检测
+                    </button>
+                    <button id="stopBtn" class="btn btn-danger btn-lg" disabled>
+                        <i class="fas fa-stop"></i> 停止检测
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div class="col-md-4">
+        <!-- 状态卡片 -->
+        <div class="card mb-3">
+            <div class="card-header bg-info text-white">
+                <h5 class="mb-0">
+                    <i class="fas fa-info-circle"></i>
+                    当前状态
+                </h5>
+            </div>
+            <div class="card-body">
+                <div class="status-item">
+                    <label>检测状态:</label>
+                    <span id="detectionStatus" class="badge bg-secondary">未开始</span>
+                </div>
+                <div class="status-item">
+                    <label>当前行为:</label>
+                    <span id="currentBehavior">-</span>
+                </div>
+                <div class="status-item">
+                    <label>置信度:</label>
+                    <span id="currentConfidence">-</span>
+                </div>
+                <div class="status-item">
+                    <label>FPS:</label>
+                    <span id="currentFps">-</span>
+                </div>
+                <div class="status-item">
+                    <label>告警状态:</label>
+                    <span id="alertStatus" class="badge bg-success">正常</span>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 告警统计 -->
+        <div class="card mb-3">
+            <div class="card-header bg-warning">
+                <h5 class="mb-0">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    告警统计
+                </h5>
+            </div>
+            <div class="card-body">
+                <div class="status-item">
+                    <label>今日告警:</label>
+                    <span id="todayAlerts">0</span>
+                </div>
+                <div class="status-item">
+                    <label>总告警数:</label>
+                    <span id="totalAlerts">0</span>
+                </div>
+                <div id="alertStats"></div>
+            </div>
+        </div>
+        
+        <!-- 模型选择 -->
+        <div class="card">
+            <div class="card-header bg-secondary text-white">
+                <h5 class="mb-0">
+                    <i class="fas fa-brain"></i>
+                    模型选择
+                </h5>
+            </div>
+            <div class="card-body">
+                <select id="modelSelect" class="form-select mb-3">
+                    <option value="">请选择模型</option>
+                </select>
+                
+                <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="saveVideoCheck">
+                    <label class="form-check-label" for="saveVideoCheck">保存检测视频</label>
+                </div>
+                
+                <div class="input-group">
+                    <span class="input-group-text">视频源</span>
+                    <input type="text" id="sourceInput" class="form-control" value="0" placeholder="摄像头索引或视频路径">
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    $(document).ready(function() {
+        // 初始化Socket.IO连接
+        const socket = io();
+        let isDetecting = false;
+        
+        // 加载模型列表
+        loadModels();
+        
+        // 开始检测
+        $('#startBtn').click(function() {
+            const model = $('#modelSelect').val();
+            const source = $('#sourceInput').val();
+            const saveVideo = $('#saveVideoCheck').is(':checked');
+            
+            if (!model) {
+                alert('请选择模型');
+                return;
+            }
+            
+            $.ajax({
+                url: '/api/start',
+                method: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({
+                    model: model,
+                    source: source,
+                    save_video: saveVideo
+                }),
+                success: function(response) {
+                    isDetecting = true;
+                    updateUIState();
+                },
+                error: function(xhr) {
+                    alert('启动失败: ' + xhr.responseJSON.error);
+                }
+            });
+        });
+        
+        // 停止检测
+        $('#stopBtn').click(function() {
+            $.ajax({
+                url: '/api/stop',
+                method: 'POST',
+                success: function() {
+                    isDetecting = false;
+                    updateUIState();
+                    $('#videoFeed').attr('src', '');
+                }
+            });
+        });
+        
+        // Socket.IO事件处理
+        socket.on('detection_result', function(data) {
+            // 更新视频流
+            $('#videoFeed').attr('src', 'data:image/jpeg;base64,' + data.frame);
+            
+            // 更新状态
+            $('#currentBehavior').text(data.behavior_cn);
+            $('#currentConfidence').text((data.confidence * 100).toFixed(2) + '%');
+            $('#currentFps').text(data.fps.toFixed(1));
+            
+            // 更新告警状态
+            if (data.alert) {
+                $('#alertStatus').text('告警中').removeClass('bg-success').addClass('bg-danger');
+            } else {
+                $('#alertStatus').text('正常').removeClass('bg-danger').addClass('bg-success');
+            }
+        });
+        
+        socket.on('detection_started', function() {
+            isDetecting = true;
+            updateUIState();
+        });
+        
+        socket.on('detection_stopped', function() {
+            isDetecting = false;
+            updateUIState();
+        });
+        
+        // 更新UI状态
+        function updateUIState() {
+            if (isDetecting) {
+                $('#detectionStatus').text('检测中').removeClass('bg-secondary').addClass('bg-success');
+                $('#startBtn').prop('disabled', true);
+                $('#stopBtn').prop('disabled', false);
+            } else {
+                $('#detectionStatus').text('未开始').removeClass('bg-success').addClass('bg-secondary');
+                $('#startBtn').prop('disabled', false);
+                $('#stopBtn').prop('disabled', true);
+            }
+        }
+        
+        // 加载模型列表
+        function loadModels() {
+            $.get('/api/models', function(models) {
+                const select = $('#modelSelect');
+                select.empty();
+                select.append('<option value="">请选择模型</option>');
+                
+                models.forEach(function(model) {
+                    select.append(`<option value="${model.path}">${model.name} (${(model.size/1024/1024).toFixed(2)} MB)</option>`);
+                });
+            });
+        }
+        
+        // 定时更新告警统计
+        function updateAlertStats() {
+            $.get('/api/alert_stats', function(stats) {
+                $('#totalAlerts').text(stats.total_alerts || 0);
+                $('#todayAlerts').text(stats.last_24h || 0);
+                
+                const statsHtml = [];
+                if (stats.by_behavior) {
+                    Object.keys(stats.by_behavior).forEach(function(behavior) {
+                        statsHtml.push(`
+                            <div class="stat-item small">
+                                ${behavior}: ${stats.by_behavior[behavior]}次
+                            </div>
+                        `);
+                    });
+                }
+                $('#alertStats').html(statsHtml.join(''));
+            });
+        }
+        
+        setInterval(updateAlertStats, 5000);
+    });
+</script>
+{% endblock %}
